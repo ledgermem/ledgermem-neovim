@@ -1,0 +1,8 @@
+.DS_Store
+*.log
+*.swp
+*.swo
+tags
+.tags
+.testenv/
+plugin/packer_compiled.lua
