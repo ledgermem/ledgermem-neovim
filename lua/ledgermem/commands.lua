@@ -75,7 +75,13 @@ local function get_visual_selection()
   -- and restore the register so this command does not clobber the user's named
   -- register state — previously a `:LedgerMemAdd` call would silently erase
   -- whatever they had stored under @v.
-  if mode:match("[vV]") then
+  --
+  -- Match all three visual modes: charwise ("v"), linewise ("V"), and
+  -- blockwise (CTRL-V == "\22"). The previous "[vV]" pattern silently
+  -- dropped blockwise selections through to the `'<`/`'>` byte-range path,
+  -- which produces a contiguous-text yank and corrupts column-aligned
+  -- captures.
+  if mode == "v" or mode == "V" or mode == "\22" then
     local prev = vim.fn.getreg("v")
     local prev_type = vim.fn.getregtype("v")
     vim.cmd('silent normal! "vy')
