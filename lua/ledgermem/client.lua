@@ -6,7 +6,10 @@ local function require_config()
   return require("ledgermem").get_config()
 end
 
-local function build_curl_args(method, url, headers, body, timeout_ms)
+--- Build curl arguments. The API key is NOT embedded in argv: it is sent via
+--- a temp file referenced by `-K` / `--config` so it never appears in `ps`
+--- output or /proc/<pid>/cmdline.
+local function build_curl_args(method, url, headers, body, timeout_ms, config_file, body_file)
   local args = {
     "curl",
     "-sS",
@@ -14,11 +17,20 @@ local function build_curl_args(method, url, headers, body, timeout_ms)
     "-X", method,
     "--max-time", tostring(math.floor((timeout_ms or 15000) / 1000)),
   }
-  for _, h in ipairs(headers) do
-    table.insert(args, "-H")
-    table.insert(args, h)
+  if config_file then
+    table.insert(args, "-K")
+    table.insert(args, config_file)
+  else
+    -- Fallback for tests or callers that pass headers explicitly.
+    for _, h in ipairs(headers or {}) do
+      table.insert(args, "-H")
+      table.insert(args, h)
+    end
   end
-  if body ~= nil then
+  if body_file then
+    table.insert(args, "--data-binary")
+    table.insert(args, "@" .. body_file)
+  elseif body ~= nil then
     table.insert(args, "--data-binary")
     table.insert(args, body)
   end
@@ -31,20 +43,35 @@ end
 ---@param path string
 ---@param body table|nil
 ---@return any
+local function write_secure_temp(contents)
+  local path = vim.fn.tempname()
+  local f = assert(io.open(path, "wb"))
+  f:write(contents)
+  f:close()
+  -- Best-effort 0600 perms so other local users can't read the API key.
+  pcall(vim.loop.fs_chmod, path, tonumber("600", 8))
+  return path
+end
+
 local function request(method, path, body)
   local cfg = require_config()
   local url = cfg.endpoint:gsub("/$", "") .. path
-  local headers = {
-    "Authorization: Bearer " .. cfg.api_key,
-    "Accept: application/json",
+  -- Build a curl config file that holds the Authorization header, then point
+  -- curl at it via `-K`. The API key never appears in argv.
+  local config_lines = {
+    string.format('header = "Authorization: Bearer %s"', cfg.api_key:gsub('"', '\\"')),
+    'header = "Accept: application/json"',
   }
   local payload = nil
   if body ~= nil then
     payload = vim.json.encode(body)
-    table.insert(headers, "Content-Type: application/json")
+    table.insert(config_lines, 'header = "Content-Type: application/json"')
   end
-  local args = build_curl_args(method, url, headers, payload, cfg.timeout_ms)
+  local config_file = write_secure_temp(table.concat(config_lines, "\n") .. "\n")
+  local args = build_curl_args(method, url, nil, payload, cfg.timeout_ms, config_file, nil)
   local result = vim.system(args, { text = true }):wait()
+  -- Clean up the temp config file even on error.
+  pcall(os.remove, config_file)
   if result.code ~= 0 then
     local stderr = result.stderr or ""
     local stdout = result.stdout or ""
