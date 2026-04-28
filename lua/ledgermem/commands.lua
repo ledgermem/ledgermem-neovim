@@ -23,20 +23,22 @@ local function preview(text, max)
 end
 
 local function open_in_scratch(memory)
-  local lines = {}
-  for line in (memory.content or ""):gmatch("([^\n]*)\n?") do
-    table.insert(lines, line)
-  end
-  -- Remove trailing empty entry caused by gmatch.
-  if lines[#lines] == "" then
-    table.remove(lines)
-  end
+  -- Normalize line endings before splitting. Memories ingested from Windows
+  -- editors or copy/paste may contain CRLF; vim.api.nvim_buf_set_lines rejects
+  -- any embedded "\n" or "\r" in a line and raises E5108, so strip CR first
+  -- and let vim.split do the actual line break.
+  local normalized = (memory.content or ""):gsub("\r\n?", "\n")
+  local lines = vim.split(normalized, "\n", { plain = true })
   vim.cmd("vnew")
   local buf = vim.api.nvim_get_current_buf()
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].filetype = "markdown"
-  vim.api.nvim_buf_set_name(buf, "ledgermem://" .. (memory.id or "memory"))
+  -- Buffer names must be unique. Two memories with the same id (or a missing
+  -- id) would collide and nvim_buf_set_name would error; suffix with a
+  -- per-buffer counter to keep them distinct.
+  local name = "ledgermem://" .. (memory.id or "memory") .. "#" .. tostring(buf)
+  vim.api.nvim_buf_set_name(buf, name)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
 end
@@ -69,10 +71,17 @@ end
 
 local function get_visual_selection()
   local mode = vim.fn.mode()
-  -- Yank the current visual selection into an unnamed register safely.
+  -- Yank the current visual selection into the `v` register safely. We snapshot
+  -- and restore the register so this command does not clobber the user's named
+  -- register state — previously a `:LedgerMemAdd` call would silently erase
+  -- whatever they had stored under @v.
   if mode:match("[vV]") then
+    local prev = vim.fn.getreg("v")
+    local prev_type = vim.fn.getregtype("v")
     vim.cmd('silent normal! "vy')
-    return vim.fn.getreg("v")
+    local sel = vim.fn.getreg("v")
+    vim.fn.setreg("v", prev, prev_type)
+    return sel
   end
   -- Last visual selection.
   local _, srow, scol = unpack(vim.fn.getpos("'<"))
